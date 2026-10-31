@@ -1,0 +1,58 @@
+.pixel-card {
+  position: relative;
+  display: grid;
+  width: 300px;
+  height: 400px;
+  overflow: hidden;
+  place-items: center;
+  isolation: isolate;
+  border: 1px solid var(--pixel-card-border, rgb(255 255 255 / 35%));
+  border-radius: 25px;
+  background: var(--pixel-card-background, rgb(255 255 255 / 18%));
+  user-select: none;
+}
+
+.pixel-canvas {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pixel-card::before {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background: radial-gradient(circle, var(--pixel-card-active-color, rgb(20 83 45 / 12%)), transparent 85%);
+  content: '';
+  opacity: 0;
+  transition: opacity 400ms ease;
+  pointer-events: none;
+}
+
+.pixel-card:hover::before,
+.pixel-card:focus-visible::before {
+  opacity: 1;
+}
+
+.pixel-card:focus-visible {
+  outline: 2px solid #166534;
+  outline-offset: 4px;
+}
+
+/* Fleet confirmation modal: wider, auto-height card (overrides the fixed 300x400 default) */
+.pixel-card.confirm-pixel-card {
+  width: min(100%, 32rem); /* ~ max-w-lg */
+  height: auto;
+  min-height: 380px;
+}
+
+/* Modal action buttons: taller (py-3 equivalent) and equal-width flex-grow */
+.confirm-pixel-card .specular-button,
+.confirm-pixel-card .hold-button {
+  flex: 1 1 0%;
+  min-height: 48px;
+}
