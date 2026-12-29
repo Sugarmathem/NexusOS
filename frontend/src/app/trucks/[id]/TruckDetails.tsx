@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Clock, Package } from 'lucide-react';
 import Sidebar from '@/components/Sidebar';
+import { API_BASE } from '@/lib/api';
 
 interface TruckData {
   id: string;
@@ -37,7 +38,7 @@ export default function TruckDetails({ truckId }: { truckId: string }) {
     const controller = new AbortController();
 
     axios
-      .get<TruckData[] | TruckResponse>('http://192.168.1.110:8000/api/trucks', {
+      .get<TruckData[] | TruckResponse>(`${API_BASE}/api/trucks`, {
         signal: controller.signal,
       })
       .then(({ data }) => {

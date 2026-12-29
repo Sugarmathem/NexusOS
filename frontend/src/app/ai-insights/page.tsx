@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Boxes, RefreshCw, ShieldCheck, Truck, XCircle } from 'lucide-react';
 import Link from 'next/link';
 import Sidebar from '@/components/Sidebar';
+import { API_BASE } from '@/lib/api';
 
 interface InsightDetails {
   critical_items: { sku: string; name: string; quantity: number }[];
@@ -86,7 +87,7 @@ export default function AiInsightsPage() {
 
     const fetchData = async () => {
       try {
-        const response = await fetch('http://192.168.1.110:8000/api/ai-insight', {
+        const response = await fetch(`${API_BASE}/api/ai-insight`, {
           signal: controller.signal,
           cache: 'no-store',
         });

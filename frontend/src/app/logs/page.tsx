@@ -5,6 +5,7 @@ import { ArrowLeft, ClipboardCheck, RefreshCw, XCircle } from 'lucide-react';
 import Link from 'next/link';
 import Sidebar from '@/components/Sidebar';
 import EmptyState from '@/components/ui/EmptyState';
+import { API_BASE } from '@/lib/api';
 
 interface AuditLogEntry {
   timestamp: string;
@@ -40,7 +41,7 @@ export default function LogsPage() {
 
     const fetchData = async () => {
       try {
-        const response = await fetch('http://192.168.1.110:8000/api/logs', {
+        const response = await fetch(`${API_BASE}/api/logs`, {
           signal: controller.signal,
           cache: 'no-store',
         });

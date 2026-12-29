@@ -5,6 +5,7 @@ import axios from 'axios';
 import { useEffect, useState } from 'react';
 import './styles.css';
 import AiInsightCard from '@/components/ui/AiInsightCard';
+import { API_BASE } from '@/lib/api';
 
 const DEFAULT_CARDS = [
   {
@@ -124,7 +125,7 @@ export default function MagicBento({
     const controller = new AbortController();
 
     axios
-      .get('http://192.168.1.110:8000/api/dashboard-stats', {
+      .get(`${API_BASE}/api/dashboard-stats`, {
         signal: controller.signal,
       })
       .then((response) => setCards(mapDashboardStats(response.data)))

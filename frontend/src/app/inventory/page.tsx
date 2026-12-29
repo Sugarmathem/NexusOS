@@ -7,6 +7,7 @@ import Sidebar from '@/components/Sidebar';
 import SearchBar from '@/components/ui/SearchBar';
 import ExportButton from '@/components/ui/ExportButton';
 import { SkeletonRow } from '@/components/ui/Skeleton';
+import { API_BASE } from '@/lib/api';
 
 interface InventoryItem {
   sku: string;
@@ -43,7 +44,7 @@ export default function InventoryPage() {
         const queryString = searchParams.toString();
 
         const response = await fetch(
-          `http://192.168.1.110:8000/api/inventory${queryString ? `?${queryString}` : ''}`,
+          `${API_BASE}/api/inventory${queryString ? `?${queryString}` : ''}`,
           { signal: controller.signal, cache: 'no-store' },
         );
         if (!response.ok) {

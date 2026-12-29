@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
 
+import { API_BASE } from '@/lib/api';
+
 interface AiInsight {
   insight_text: string;
   severity: 'high' | 'medium' | 'low';
@@ -40,7 +42,7 @@ export default function AiInsightCard() {
 
     const fetchData = async () => {
       try {
-        const response = await fetch('http://192.168.1.110:8000/api/ai-insight', {
+        const response = await fetch(`${API_BASE}/api/ai-insight`, {
           signal: controller.signal,
           cache: 'no-store',
         });

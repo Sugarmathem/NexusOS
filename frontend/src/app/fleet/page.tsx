@@ -12,6 +12,7 @@ import SearchBar from '@/components/ui/SearchBar';
 import ExportButton from '@/components/ui/ExportButton';
 import { SkeletonCard } from '@/components/ui/Skeleton';
 import EmptyState from '@/components/ui/EmptyState';
+import { API_BASE } from '@/lib/api';
 
 interface TruckData {
   id: string;
@@ -69,7 +70,7 @@ export default function FleetPage() {
         const queryString = searchParams.toString();
 
         const response = await axios.get<TruckData[]>(
-          `http://192.168.1.110:8000/api/trucks${queryString ? `?${queryString}` : ''}`,
+          `${API_BASE}/api/trucks${queryString ? `?${queryString}` : ''}`,
           { signal: controller.signal },
         );
         setTrucks((currentTrucks) =>
@@ -110,7 +111,7 @@ export default function FleetPage() {
 
     try {
       const response = await axios.patch<DeliveryResponse>(
-        `http://192.168.1.110:8000/api/trucks/${encodeURIComponent(truck.id)}/status`,
+        `${API_BASE}/api/trucks/${encodeURIComponent(truck.id)}/status`,
         { status: 'DELIVERED' },
       );
       const deliveredSkus = (response.data.inventory_changes ?? [])
