@@ -1,30 +1,18 @@
-# NexusOS HTTPS reverse-proxy configuration (Caddy automatic Let's Encrypt TLS)
-# Replace nexus.example.com with the production domain before enabling.
-# Caddy automatically redirects HTTP (:80) -> HTTPS (:443) with 301/308.
+# NexusOS reverse-proxy TLS configuration (Caddy v2)
+# Production: replace {$NEXUS_DOMAIN} with your registered domain (e.g. api.nexusos.com.au)
+# Staging on nexusos-server (Oracle Cloud 192.9.188.223): 192-9-188-223.sslip.io
+# Prerequisite: Oracle Cloud VCN Security List AND host firewall (ufw/iptables) must allow inbound TCP 80 and 443.
 
-{$NEXUS_DOMAIN:nexus.example.com} {
-    encode gzip zstd
+{$NEXUS_DOMAIN:192-9-188-223.sslip.io} {
+encode zstd gzip
 
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "geolocation=(), microphone=(), camera=(self)"
-        -Server
-    }
-
-    handle /api/* {
-        reverse_proxy 127.0.0.1:8000 {
-            header_up X-Forwarded-Proto {scheme}
-            header_up X-Real-IP {remote_host}
-        }
-    }
-
-    handle {
-        reverse_proxy 127.0.0.1:3000 {
-            header_up X-Forwarded-Proto {scheme}
-            header_up X-Real-IP {remote_host}
-        }
-    }
+header {
+sport-Security "max-age=31536000; includeSubDomains"
+tent-Type-Options "nosniff"
+s "DENY"
+-when-cross-origin"
+s-Policy "geolocation=(), microphone=(), camera=(self)"
+{
+X-Real-IP {remote_host}
+}
 }
