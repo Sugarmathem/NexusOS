@@ -71,6 +71,8 @@ class UserSession(Base):
     expires_at: Mapped[str] = mapped_column(String(64), nullable=False)
     revoked_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
     device_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_seen_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class Truck(Base):
@@ -386,6 +388,17 @@ def init_db(target_engine: Engine | None = None) -> None:
     Base.metadata.create_all(bind=eng)
     if str(eng.url).startswith("sqlite"):
         with eng.begin() as conn:
+            # Idempotent lightweight migration for existing SQLite databases
+            existing_cols = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(user_sessions)")).fetchall()
+            }
+            for col_name, col_type in (
+                ("device_label", "VARCHAR(128)"),
+                ("last_seen_at", "VARCHAR(64)"),
+                ("last_ip", "VARCHAR(64)"),
+            ):
+                if existing_cols and col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE user_sessions ADD COLUMN {col_name} {col_type}"))
             for trigger_sql in APPEND_ONLY_TRIGGERS_SQL:
                 conn.execute(text(trigger_sql))
 

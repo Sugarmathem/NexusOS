@@ -48,3 +48,13 @@ A dock supervisor (`dock.sup@sydney3pl.test`, role `receiving`) loses a mobile p
 - **Date / duration:** 2027-01-02 (AEDT) / 30 minutes (live technical dry-run + H6 walkthrough)
 - **Executed by:** Founder tabletop simulation on `nexusos-server` (Iyaad's security-gate pass)
 - **Co-founder review / initials:** _Pending joint review prior to Item 12 Gate Certificate sign-off_
+
+## Remediation Status (2027-01-02 — All 5 Gaps Closed in Code & Tests)
+
+| ID | Status | Implementation & Automated Test Proof |
+|---|---|---|
+| **GAP-1** | **FIXED** | Added owner-only `GET /api/admin/users/{user_id}/sessions` & `POST /api/admin/users/{user_id}/sessions/revoke` (single or all sessions + optional `disable_user`, logging `ADMIN_SESSION_REVOKED`) plus standalone CLI `backend/scripts/manage_sessions.py` (logging `CLI_SESSION_REVOKED` with valid hash chain). Covered by `test_gap1_owner_session_list_and_revoke_single_or_all_with_audit` and `test_gap1_cli_manage_sessions_list_and_revoke_with_valid_chain`. |
+| **GAP-2** | **FIXED** | Role-denied `403`s now write `RBAC_ACCESS_DENIED` to `audit_logs` in `require_roles()`; sensitive and operational read-only GETs (`/api/logs`, `/api/admin/users/{user_id}/sessions`, `/api/inventory`, `/api/trucks`, `/api/loads`, `/api/loads/{load_id}`, alongside `/api/tenant/export`) write immutable read-audit events. Covered by `test_gap2_role_denied_403_and_sensitive_gets_logged_in_audit_chain`. |
+| **GAP-3** | **FIXED** | Added `last_seen_at` and `last_ip` alongside `device_label` on `user_sessions` (with idempotent SQLite migration in `init_db()`), populated on login (`body.device_label` / `X-Device-Label` / `User-Agent`, `X-Forwarded-For` / `X-Real-IP`) and updated on every authenticated request, exposed in owner session list. Covered by `test_gap3_session_tracks_device_label_last_seen_and_last_ip`. |
+| **GAP-4** | **FIXED** | Shortened default absolute session TTL from `12h` to **`8h`** (`NEXUS_SESSION_TTL_HOURS=8`) for office roles (`owner`/`dispatcher`/`viewer`) and **`4h`** (`NEXUS_SESSION_TTL_RECEIVING_HOURS=4`) for shared/mobile dock phones (`receiving`), plus role-aware idle timeout (**`120 min`** office / **`30 min`** `receiving`). Covered by `test_gap4_shorter_default_ttl_per_role_ttl_and_idle_timeout`. |
+| **GAP-5** | **FIXED** | Added `actor_user_id`, `action`, `since`, and `until` (ISO-8601 timestamp or `YYYY-MM-DD` date) query filters to `GET /api/logs` with `400` validation on malformed dates. Covered by `test_gap5_audit_logs_filter_by_actor_user_id_and_since_until_dates`. |

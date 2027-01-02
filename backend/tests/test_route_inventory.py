@@ -12,6 +12,7 @@ def _sample_path(path: str) -> str:
         path.replace("{truck_id}", "trk_nonexistent")
         .replace("{load_id}", "lod_nonexistent")
         .replace("{exc_id}", "exc_nonexistent")
+        .replace("{user_id}", "usr_nonexistent")
     )
 
 
@@ -71,6 +72,8 @@ def _sample_body(method: str, path: str, suffix: str = "0") -> dict | None:
         return {"confirm_tenant_id": "wrong_id"}
     if path == "/api/admin/retention/run":
         return {}
+    if path == "/api/admin/users/{user_id}/sessions/revoke":
+        return {"reason": "rbac_check"}
     return {}
 
 

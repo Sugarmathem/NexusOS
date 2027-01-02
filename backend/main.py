@@ -67,9 +67,12 @@ from security import (
     SESSION_COOKIE_NAME,
     VALID_ROLES,
     create_session,
+    extract_client_ip,
+    extract_device_label,
     get_current_user,
     require_roles,
     revoke_session,
+    revoke_user_sessions,
     verify_password,
 )
 
@@ -159,6 +162,8 @@ ROUTE_INVENTORY: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/tenant/export"): ("owner",),
     ("DELETE", "/api/tenant/data"): ("owner",),
     ("POST", "/api/admin/retention/run"): ("owner",),
+    ("GET", "/api/admin/users/{user_id}/sessions"): ("owner",),
+    ("POST", "/api/admin/users/{user_id}/sessions/revoke"): ("owner",),
     ("GET", "/api/security/route-inventory"): ("owner",),
 }
 
@@ -223,7 +228,7 @@ class LoginRequest(BaseModel):
 
 
 @app.post("/api/auth/login")
-async def login(body: LoginRequest, response: Response, db: Session = Depends(get_db)):
+async def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
     user = db.query(User).filter(func.lower(User.email) == email).first()
     if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
@@ -232,31 +237,53 @@ async def login(body: LoginRequest, response: Response, db: Session = Depends(ge
             detail="Invalid email or password.",
         )
 
-    raw_token, sess = create_session(db, user, device_label=body.device_label)
+    cfg = get_settings()
+    resolved_device = extract_device_label(request, body.device_label)
+    client_ip = extract_client_ip(request)
+    role_ttl_hours = cfg.ttl_hours_for_role(user.role)
+    role_idle_minutes = cfg.idle_timeout_minutes_for_role(user.role)
+
+    raw_token, sess = create_session(
+        db,
+        user,
+        ttl_hours=role_ttl_hours,
+        device_label=resolved_device,
+        client_ip=client_ip,
+    )
     append_audit(
         db,
         tenant_id=user.tenant_id,
         action="USER_LOGIN",
         entity_type="session",
         entity_id=sess.id,
-        details={"email": user.email, "role": user.role, "device_label": body.device_label},
+        details={
+            "email": user.email,
+            "role": user.role,
+            "device_label": resolved_device,
+            "client_ip": client_ip,
+            "ttl_hours": role_ttl_hours,
+            "idle_timeout_minutes": role_idle_minutes,
+        },
         actor_user_id=user.id,
         actor_role=user.role,
         source="auth",
     )
     db.commit()
 
-    cfg = get_settings()
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
         httponly=True,
         secure=cfg.cookie_secure,
         samesite="lax",
-        max_age=cfg.session_ttl_hours * 3600,
+        max_age=role_ttl_hours * 3600,
     )
     return {
         "token": raw_token,
+        "session_id": sess.id,
+        "device_label": sess.device_label,
+        "ttl_hours": role_ttl_hours,
+        "idle_timeout_minutes": role_idle_minutes,
         "expires_at": sess.expires_at,
         "user": {
             "id": user.id,
@@ -315,6 +342,7 @@ async def me(current_user: User = Depends(require_roles(*VALID_ROLES))):
 
 @app.get("/api/trucks")
 async def read_trucks(
+    request: Request,
     search: str | None = None,
     as_of: str | None = None,
     current_user: User = Depends(require_roles(*VALID_ROLES)),
@@ -340,6 +368,18 @@ async def read_trucks(
             )
         )
     trucks = query.order_by(Truck.truck_code).all()
+    append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="TRUCKS_VIEWED",
+        entity_type="truck_list",
+        entity_id=current_user.tenant_id,
+        details={"search": search, "result_count": len(trucks), "client_ip": extract_client_ip(request)},
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="read_audit",
+    )
+    db.commit()
     return [_truck_to_dict(t, source_status=source_status, now=now) for t in trucks]
 
 
@@ -491,6 +531,7 @@ async def update_truck_status(
 
 @app.get("/api/inventory")
 async def read_inventory(
+    request: Request,
     search: str | None = None,
     current_user: User = Depends(require_roles(*VALID_ROLES)),
     db: Session = Depends(get_db),
@@ -506,6 +547,18 @@ async def read_inventory(
             )
         )
     items = query.order_by(InventoryItem.sku, InventoryItem.bay_code).all()
+    append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="INVENTORY_VIEWED",
+        entity_type="inventory",
+        entity_id=current_user.tenant_id,
+        details={"search": search, "result_count": len(items), "client_ip": extract_client_ip(request)},
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="read_audit",
+    )
+    db.commit()
     return [
         {
             "id": item.id,
@@ -523,20 +576,82 @@ async def read_inventory(
 # Audit trail (persistent, append-only, hash-chained, daily seal, verify)
 # ---------------------------------------------------------------------------
 
+def _parse_filter_bound(raw: str, *, end_of_day: bool = False) -> datetime:
+    value = raw.strip()
+    try:
+        if len(value) == 10 and value[4] == "-" and value[7] == "-":
+            dt = datetime.fromisoformat(value)
+            if end_of_day:
+                dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return dt.replace(tzinfo=timezone.utc)
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid date/timestamp filter '{raw}'. Use ISO-8601 or YYYY-MM-DD.",
+        ) from exc
+
+
 @app.get("/api/logs")
 async def read_audit_logs(
+    request: Request,
     limit: int = Query(default=100, ge=1, le=500),
+    actor_user_id: str | None = Query(default=None),
+    action: str | None = Query(default=None),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
     current_user: User = Depends(require_roles("owner", "dispatcher", "viewer")),
     db: Session = Depends(get_db),
 ):
-    rows = (
-        db.query(AuditLog)
-        .filter(AuditLog.tenant_id == current_user.tenant_id)
-        .order_by(AuditLog.seq.desc())
-        .limit(limit)
-        .all()
+    since_dt = _parse_filter_bound(since, end_of_day=False) if since else None
+    until_dt = _parse_filter_bound(until, end_of_day=True) if until else None
+
+    query = db.query(AuditLog).filter(AuditLog.tenant_id == current_user.tenant_id)
+    if actor_user_id:
+        query = query.filter(AuditLog.actor_user_id == actor_user_id.strip())
+    if action:
+        query = query.filter(AuditLog.action == action.strip())
+
+    if since_dt is not None or until_dt is not None:
+        candidates = query.order_by(AuditLog.seq.desc()).all()
+        rows: list[AuditLog] = []
+        for row in candidates:
+            row_dt = parse_iso(row.timestamp).astimezone(timezone.utc)
+            if since_dt is not None and row_dt < since_dt:
+                continue
+            if until_dt is not None and row_dt > until_dt:
+                continue
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+    else:
+        rows = query.order_by(AuditLog.seq.desc()).limit(limit).all()
+
+    serialized = [serialize_audit(r) for r in rows]
+    append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="AUDIT_LOGS_VIEWED",
+        entity_type="audit_logs",
+        entity_id=current_user.tenant_id,
+        details={
+            "actor_user_id_filter": actor_user_id,
+            "action_filter": action,
+            "since": since,
+            "until": until,
+            "limit": limit,
+            "result_count": len(serialized),
+            "client_ip": extract_client_ip(request),
+        },
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="read_audit",
     )
-    return [serialize_audit(r) for r in rows]
+    db.commit()
+    return serialized
 
 
 @app.get("/api/audit/verify")
@@ -846,6 +961,7 @@ async def import_load(
 
 @app.get("/api/loads")
 async def list_loads(
+    request: Request,
     current_user: User = Depends(require_roles(*VALID_ROLES)),
     db: Session = Depends(get_db),
 ):
@@ -855,6 +971,18 @@ async def list_loads(
         .order_by(InboundLoad.created_at.desc())
         .all()
     )
+    append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="LOADS_VIEWED",
+        entity_type="load_list",
+        entity_id=current_user.tenant_id,
+        details={"result_count": len(loads), "client_ip": extract_client_ip(request)},
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="read_audit",
+    )
+    db.commit()
     return [
         {
             "id": l.id,
@@ -876,6 +1004,7 @@ async def list_loads(
 @app.get("/api/loads/{load_id}")
 async def get_load(
     load_id: str,
+    request: Request,
     current_user: User = Depends(require_roles(*VALID_ROLES)),
     db: Session = Depends(get_db),
 ):
@@ -886,6 +1015,18 @@ async def get_load(
         .order_by(LoadLine.sku)
         .all()
     )
+    append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="LOAD_VIEWED",
+        entity_type="load",
+        entity_id=load.id,
+        details={"load_ref": load.load_ref, "line_count": len(lines), "client_ip": extract_client_ip(request)},
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="read_audit",
+    )
+    db.commit()
     return {
         "id": load.id,
         "tenant_id": load.tenant_id,
@@ -1395,6 +1536,148 @@ async def trigger_retention(
         actor_user_id=current_user.id,
         actor_role=current_user.role,
     )
+
+
+class RevokeSessionsRequest(BaseModel):
+    session_id: str | None = None
+    disable_user: bool = False
+    reason: str = Field(default="incident_containment", min_length=1, max_length=255)
+
+
+@app.get("/api/admin/users/{user_id}/sessions")
+async def list_user_sessions(
+    user_id: str,
+    request: Request,
+    include_revoked: bool = Query(default=True),
+    current_user: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
+    """Owner-only: inspect a tenant user's sessions including device_label, last_seen_at, and last_ip."""
+    target = enforce_tenant_record(db, model=User, record_id=user_id, caller=current_user, entity_type="user")
+    query = db.query(UserSession).filter(
+        UserSession.user_id == target.id,
+        UserSession.tenant_id == current_user.tenant_id,
+    )
+    if not include_revoked:
+        query = query.filter(UserSession.revoked_at.is_(None))
+    sessions = query.order_by(UserSession.created_at.desc()).all()
+
+    now = utcnow()
+    cfg = get_settings()
+    idle_minutes = cfg.idle_timeout_minutes_for_role(target.role)
+    items = []
+    for sess in sessions:
+        exp_dt = parse_iso(sess.expires_at)
+        last_dt = parse_iso(sess.last_seen_at or sess.created_at)
+        idle_expired = (now - last_dt).total_seconds() >= idle_minutes * 60
+        is_active = sess.revoked_at is None and exp_dt > now and not idle_expired
+        items.append(
+            {
+                "id": sess.id,
+                "user_id": sess.user_id,
+                "device_label": sess.device_label,
+                "created_at": sess.created_at,
+                "expires_at": sess.expires_at,
+                "last_seen_at": sess.last_seen_at,
+                "last_ip": sess.last_ip,
+                "revoked_at": sess.revoked_at,
+                "active": is_active,
+            }
+        )
+
+    append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="ADMIN_SESSIONS_VIEWED",
+        entity_type="user",
+        entity_id=target.id,
+        details={
+            "target_email": target.email,
+            "include_revoked": include_revoked,
+            "session_count": len(items),
+            "client_ip": extract_client_ip(request),
+        },
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="admin_session_mgmt",
+    )
+    db.commit()
+    return {
+        "user_id": target.id,
+        "tenant_id": target.tenant_id,
+        "email": target.email,
+        "name": target.name,
+        "role": target.role,
+        "is_active": target.is_active,
+        "sessions": items,
+    }
+
+
+@app.post("/api/admin/users/{user_id}/sessions/revoke")
+async def admin_revoke_user_sessions(
+    user_id: str,
+    body: RevokeSessionsRequest,
+    request: Request,
+    current_user: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
+    """Owner-only: revoke one specific session or all active sessions for a user, with immutable audit event."""
+    target = enforce_tenant_record(db, model=User, record_id=user_id, caller=current_user, entity_type="user")
+
+    if body.session_id is not None:
+        exists = (
+            db.query(UserSession)
+            .filter(
+                UserSession.id == body.session_id,
+                UserSession.user_id == target.id,
+                UserSession.tenant_id == current_user.tenant_id,
+            )
+            .first()
+        )
+        if exists is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session '{body.session_id}' not found for user '{target.id}'.",
+            )
+
+    revoked_ids = revoke_user_sessions(
+        db,
+        user_id=target.id,
+        tenant_id=current_user.tenant_id,
+        session_id=body.session_id,
+    )
+    if body.disable_user:
+        target.is_active = False
+
+    audit_row = append_audit(
+        db,
+        tenant_id=current_user.tenant_id,
+        action="ADMIN_SESSION_REVOKED",
+        entity_type="user",
+        entity_id=target.id,
+        details={
+            "target_email": target.email,
+            "session_id": body.session_id or "ALL",
+            "revoked_session_ids": revoked_ids,
+            "revoked_count": len(revoked_ids),
+            "user_disabled": not target.is_active,
+            "reason": body.reason,
+            "client_ip": extract_client_ip(request),
+        },
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        source="admin_session_mgmt",
+    )
+    db.commit()
+    return {
+        "user_id": target.id,
+        "email": target.email,
+        "revoked_count": len(revoked_ids),
+        "revoked_session_ids": revoked_ids,
+        "user_disabled": not target.is_active,
+        "audit_seq": audit_row.seq,
+        "audit_event_id": audit_row.id,
+    }
 
 
 @app.get("/api/security/route-inventory")

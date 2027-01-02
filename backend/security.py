@@ -12,6 +12,7 @@ import bcrypt
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from audit import append_audit
 from config import get_settings
 from database import User, UserSession, get_db, utcnow
 
@@ -50,25 +51,60 @@ def hash_session_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def extract_client_ip(request: Request) -> str | None:
+    """Extract caller IP (honouring X-Forwarded-For / X-Real-IP when proxy headers are trusted)."""
+    cfg = get_settings()
+    if cfg.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            first_hop = xff.split(",")[0].strip()
+            if first_hop:
+                return first_hop[:64]
+        xri = request.headers.get("x-real-ip", "").strip()
+        if xri:
+            return xri[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return None
+
+
+def extract_device_label(request: Request, explicit: str | None = None) -> str | None:
+    """Resolve a human-readable device label from request body, X-Device-Label, or User-Agent."""
+    if explicit and explicit.strip():
+        return explicit.strip()[:128]
+    hdr = request.headers.get("x-device-label", "").strip()
+    if hdr:
+        return hdr[:128]
+    ua = request.headers.get("user-agent", "").strip()
+    if ua:
+        return ua[:128]
+    return None
+
+
 def create_session(
     db: Session,
     user: User,
     *,
     ttl_hours: int | None = None,
     device_label: str | None = None,
+    client_ip: str | None = None,
     now: datetime | None = None,
 ) -> tuple[str, UserSession]:
-    """Create a server-side expiring session; returns (raw_token, UserSession)."""
+    """Create a server-side expiring session using role-scoped TTL; returns (raw_token, UserSession)."""
     current = now or utcnow()
-    hours = ttl_hours if ttl_hours is not None else get_settings().session_ttl_hours
+    cfg = get_settings()
+    hours = ttl_hours if ttl_hours is not None else cfg.ttl_hours_for_role(user.role)
     raw_token = secrets.token_urlsafe(32)
+    now_iso = current.isoformat()
     sess = UserSession(
         token_hash=hash_session_token(raw_token),
         user_id=user.id,
         tenant_id=user.tenant_id,
-        created_at=current.isoformat(),
+        created_at=now_iso,
         expires_at=(current + timedelta(hours=hours)).isoformat(),
-        device_label=device_label,
+        device_label=device_label[:128] if device_label else None,
+        last_seen_at=now_iso,
+        last_ip=client_ip[:64] if client_ip else None,
     )
     db.add(sess)
     db.flush()
@@ -83,6 +119,32 @@ def revoke_session(db: Session, raw_token: str, now: datetime | None = None) -> 
     sess.revoked_at = (now or utcnow()).isoformat()
     db.flush()
     return True
+
+
+def revoke_user_sessions(
+    db: Session,
+    *,
+    user_id: str,
+    tenant_id: str,
+    session_id: str | None = None,
+    now: datetime | None = None,
+) -> list[str]:
+    """Revoke one specific session or all active sessions for a user in a tenant; returns revoked IDs."""
+    query = db.query(UserSession).filter(
+        UserSession.user_id == user_id,
+        UserSession.tenant_id == tenant_id,
+        UserSession.revoked_at.is_(None),
+    )
+    if session_id is not None:
+        query = query.filter(UserSession.id == session_id)
+    sessions = query.all()
+    now_iso = (now or utcnow()).isoformat()
+    revoked_ids: list[str] = []
+    for sess in sessions:
+        sess.revoked_at = now_iso
+        revoked_ids.append(sess.id)
+    db.flush()
+    return revoked_ids
 
 
 def extract_session_token(request: Request) -> str | None:
@@ -105,7 +167,7 @@ def _parse_iso(ts: str) -> datetime:
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
-    """Authenticate the caller via server-side session (Bearer token or HttpOnly cookie)."""
+    """Authenticate caller via server-side session, enforce absolute + idle expiry, and record activity."""
     raw_token = extract_session_token(request)
     if not raw_token:
         raise HTTPException(
@@ -123,7 +185,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if _parse_iso(sess.expires_at) <= utcnow():
+    now = utcnow()
+    if _parse_iso(sess.expires_at) <= now:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired.",
@@ -138,23 +201,64 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # Enforce role-aware idle timeout (GAP-4)
+    cfg = get_settings()
+    idle_minutes = cfg.idle_timeout_minutes_for_role(user.role)
+    last_activity_str = sess.last_seen_at or sess.created_at
+    if _parse_iso(last_activity_str) + timedelta(minutes=idle_minutes) <= now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired due to inactivity.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Track live session telemetry (GAP-3)
+    client_ip = extract_client_ip(request)
+    sess.last_seen_at = now.isoformat()
+    if client_ip:
+        sess.last_ip = client_ip
+    db.commit()
+
     request.state.session_id = sess.id
     request.state.raw_token = raw_token
     request.state.tenant_id = user.tenant_id
     request.state.user_id = user.id
     request.state.user_role = user.role
+    request.state.client_ip = client_ip
     return user
 
 
 def require_roles(*allowed_roles: str) -> Callable[[User], User]:
-    """Dependency enforcing server-side role checks (returns 403 for wrong role, never 401)."""
+    """Dependency enforcing server-side role checks; logs RBAC_ACCESS_DENIED (403) to audit_logs."""
     invalid = set(allowed_roles) - set(VALID_ROLES)
     if invalid:
         raise ValueError(f"Unknown roles configured: {sorted(invalid)}")
     allowed = frozenset(allowed_roles)
 
-    def _checker(current_user: User = Depends(get_current_user)) -> User:
+    def _checker(
+        request: Request,
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> User:
         if current_user.role not in allowed:
+            append_audit(
+                db,
+                tenant_id=current_user.tenant_id,
+                action="RBAC_ACCESS_DENIED",
+                entity_type="route",
+                entity_id=f"{request.method} {request.url.path}",
+                details={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "caller_role": current_user.role,
+                    "allowed_roles": sorted(allowed),
+                    "client_ip": extract_client_ip(request),
+                },
+                actor_user_id=current_user.id,
+                actor_role=current_user.role,
+                source="rbac",
+            )
+            db.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Role '{current_user.role}' is not permitted for this action.",

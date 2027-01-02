@@ -42,4 +42,6 @@ This table is automatically cross-checked against FastAPI `app.routes` by `backe
 | GET | `/api/tenant/export` | owner | Yes | `test_export_delete.py`, `test_route_inventory.py` |
 | DELETE | `/api/tenant/data` | owner | Yes | `test_export_delete.py`, `test_route_inventory.py` |
 | POST | `/api/admin/retention/run` | owner | Yes | `test_retention.py`, `test_route_inventory.py` |
+| GET | `/api/admin/users/{user_id}/sessions` | owner | Yes (404 cross-tenant) | `test_tabletop_remediation.py`, `test_route_inventory.py` |
+| POST | `/api/admin/users/{user_id}/sessions/revoke` | owner | Yes (404 cross-tenant) | `test_tabletop_remediation.py`, `test_route_inventory.py` |
 | GET | `/api/security/route-inventory` | owner | N/A | `test_route_inventory.py` |
