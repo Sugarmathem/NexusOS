@@ -1,0 +1,30 @@
+# NexusOS HTTPS reverse-proxy configuration (Caddy automatic Let's Encrypt TLS)
+# Replace nexus.example.com with the production domain before enabling.
+# Caddy automatically redirects HTTP (:80) -> HTTPS (:443) with 301/308.
+
+{$NEXUS_DOMAIN:nexus.example.com} {
+    encode gzip zstd
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "geolocation=(), microphone=(), camera=(self)"
+        -Server
+    }
+
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8000 {
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:3000 {
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+}
