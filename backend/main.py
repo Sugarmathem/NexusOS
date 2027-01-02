@@ -69,6 +69,7 @@ from security import (
     create_session,
     extract_client_ip,
     extract_device_label,
+    is_trusted_proxy_request,
     get_current_user,
     require_roles,
     revoke_session,
@@ -102,10 +103,15 @@ async def https_and_security_headers_middleware(request: Request, call_next):
     cfg = get_settings()
     if cfg.enforce_https:
         proto = request.url.scheme
-        if cfg.trust_proxy_headers:
-            forwarded = request.headers.get("x-forwarded-proto")
-            if forwarded:
-                proto = forwarded.split(",")[0].strip().lower()
+        # Trust forwarded protocol only across the same explicit UDS boundary (single exact header, no duplicates/lists).
+        if is_trusted_proxy_request(request):
+            raw_proto = [
+                v.decode("latin-1").strip().lower()
+                for k, v in request.scope.get("headers", [])
+                if k.lower() == b"x-forwarded-proto"
+            ]
+            if len(raw_proto) == 1 and raw_proto[0] in {"http", "https"}:
+                proto = raw_proto[0]
         if proto != "https":
             https_url = str(request.url.replace(scheme="https"))
             return RedirectResponse(url=https_url, status_code=status.HTTP_301_MOVED_PERMANENTLY)

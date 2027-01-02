@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import secrets
 from typing import Callable
 
@@ -51,22 +52,34 @@ def hash_session_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def extract_client_ip(request: Request) -> str | None:
-    """Extract caller IP (honouring X-Forwarded-For / X-Real-IP when proxy headers are trusted)."""
+def is_trusted_proxy_request(request: Request) -> bool:
+    """Trust forwarding only on the exact configured absolute ASGI Unix socket (port is None)."""
     cfg = get_settings()
-    if cfg.trust_proxy_headers:
-        xff = request.headers.get("x-forwarded-for", "").strip()
-        if xff:
-            first_hop = xff.split(",")[0].strip()
-            if first_hop:
-                return first_hop[:64]
-        xri = request.headers.get("x-real-ip", "").strip()
-        if xri:
-            return xri[:64]
-    if request.client and request.client.host:
-        return str(request.client.host)[:64]
-    return None
+    expected = cfg.trusted_proxy_socket_path
+    if not cfg.trust_proxy_headers or not expected or not expected.startswith("/"):
+        return False
+    server = request.scope.get("server")
+    return (
+        isinstance(server, (tuple, list))
+        and len(server) >= 2
+        and server[0] == expected
+        and server[1] is None
+    )
 
+def _valid_ip(value: str) -> str | None:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+def extract_client_ip(request: Request) -> str | None:
+    """Resolve client IP; only one valid CF header on the explicit UDS is trusted."""
+    if is_trusted_proxy_request(request):
+        values = [v.decode("latin-1") for k,v in request.scope.get("headers",[]) if k.lower()==b"cf-connecting-ip"]
+        return _valid_ip(values[0]) if len(values)==1 else None
+    if request.client and request.client.host:
+        return _valid_ip(str(request.client.host)) or str(request.client.host)[:64]
+    return None
 
 def extract_device_label(request: Request, explicit: str | None = None) -> str | None:
     """Resolve a human-readable device label from request body, X-Device-Label, or User-Agent."""

@@ -128,7 +128,7 @@ def test_gap1_cli_manage_sessions_list_and_revoke_with_valid_chain(client, db_se
     listed = json.loads(list_run.stdout)
     assert len(listed["sessions"]) == 1
     assert listed["sessions"][0]["device_label"] == "Handheld-A7"
-    assert listed["sessions"][0]["last_ip"] == "198.51.100.42"
+    assert listed["sessions"][0]["last_ip"] == "testclient"
 
     rev_run = subprocess.run(
         [
@@ -221,7 +221,7 @@ def test_gap3_session_tracks_device_label_last_seen_and_last_ip(client, db_sessi
     # Backdate initial last_seen_at slightly, then make an authenticated request from a new IP
     sess = db_session.query(database.UserSession).filter(database.UserSession.id == sess_id).one()
     assert sess.device_label == "Dispatch-Chrome-Win11"
-    assert sess.last_ip == "203.0.113.55"
+    assert sess.last_ip == "testclient"
     earlier = (database.utcnow() - timedelta(minutes=5)).isoformat()
     sess.last_seen_at = earlier
     db_session.commit()
@@ -236,7 +236,7 @@ def test_gap3_session_tracks_device_label_last_seen_and_last_ip(client, db_sessi
     listed = client.get(f"/api/admin/users/{users['dispatcher'].id}/sessions", headers=hdr_owner).json()
     matched = [s for s in listed["sessions"] if s["id"] == sess_id][0]
     assert matched["device_label"] == "Dispatch-Chrome-Win11"
-    assert matched["last_ip"] == "198.51.100.88"
+    assert matched["last_ip"] == "testclient"
     assert matched["last_seen_at"] > earlier
 
 

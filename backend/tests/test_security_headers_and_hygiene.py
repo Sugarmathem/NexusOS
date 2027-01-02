@@ -31,9 +31,9 @@ def test_https_enforcement_redirects_http_with_301(monkeypatch, temp_db_path):
         assert resp.status_code == 301
         assert resp.headers["location"].startswith("https://nexus.example.test/api/status")
 
-        # Forwarded HTTPS from reverse proxy passes cleanly
-        ok = http_client.get("/api/status", headers={"X-Forwarded-Proto": "https"}, follow_redirects=False)
-        assert ok.status_code == 200
+        # A direct TCP caller cannot spoof HTTPS with a forwarded header.
+        forged = http_client.get("/api/status", headers={"X-Forwarded-Proto": "https"}, follow_redirects=False)
+        assert forged.status_code == 301
 
 
 def test_git_repository_has_no_venv_db_env_or_hardcoded_credentials():
